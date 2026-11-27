@@ -9,7 +9,7 @@ Cruza el CSV de etiquetas de Opticut con el PDF exportado de PolyBoard por
 |---|---|
 | `hojas/<codigo>.png` | Una imagen por mueble + tipo de pieza (1 hoja, o varias apiladas si la etiqueta no distingue). Con `--formato pdf` salen como PDF |
 | `reporte_match.csv` | Qué enlazó, a qué páginas de PB, y qué no |
-| `etiquetas_qr.html` | Etiquetas con el mismo formato que la WebApp (Avery 5160, 3×10, Carta) más el QR |
+| `etiquetas_qr.html` | Etiquetas con el mismo formato que la WebApp (Janel J-5260 / Avery 5160, 3×10, Carta, o la J-5261 con número de pila) más el QR |
 
 ## Instalación
 
@@ -144,7 +144,7 @@ mismos nombres de archivo, así que los QR ya impresos siguen sirviendo. Las
 aproximadas salen en el reporte como `OK (aproximado)` con la pieza de PB con
 la que enlazaron, para revisarlas; `resumen.aproximadas` las cuenta.
 
-Pruebas: `python test_cruce.py`.
+Pruebas: `python test_cruce.py` y `python test_hoja.py`.
 
 ## Formato de etiquetas
 
@@ -164,6 +164,16 @@ más se imprime tal cual. Solo cambia lo impreso: el cruce con PB usa el nombre
 completo. `tipo_pieza_etiqueta()` es espejo de `tipoPiezaEtiqueta()` de la
 WebApp; si cambia una, hay que cambiar la otra.
 
+**Hoja de etiquetas:** `hoja='J-5260'` (Avery 5160: 6.7 × 2.5 cm, 30 por hoja,
+la de siempre) o `hoja='J-5261'` (Avery 5161: 10.2 × 2.5 cm, 2 × 10, 20 por
+hoja). En la J-5261 cada pieza lleva a la izquierda un recuadro con su mesa y
+número de pila (`ENCH. 1` y el 5), el QR es de 17 mm y el texto tiene más ancho
+que en la J-5260, así que casi no se achica. Las pilas las manda la WebApp ya
+armadas, por llave de etiqueta: `{llave_corte(it): {mesa, num}}`. `HOJAS` y
+`llave_corte()` son espejo de `HOJAS_ETIQUETAS` y `llaveCorteEtiqueta()` de la
+WebApp; `test_hoja.py` tiene los mismos casos de la llave que
+`tests/etiquetas_hoja.js` de la WebApp.
+
 ## API (Render Web Service)
 
 - Build command: `pip install -r requirements.txt`
@@ -177,7 +187,7 @@ Todas las llamadas, menos `/salud`, llevan el header `X-API-Key`.
 |---|---|---|
 | `GET /salud` | — | `{"ok": true}` |
 | `POST /procesar` | `pdf_pb` (y `pdf_pb_2`, `pdf_pb_3`… con varios), `csv_etiquetas`, `nombre`, `formato` (opcional) | `resumen`, `reporte`, `hojas: [{archivo, mime, base64}]` |
-| `POST /etiquetas` | `pdf_pb` (y `pdf_pb_2`…), `csv_etiquetas`, `nombre`, `enlaces` (JSON `{archivo: url}`), `qr_mm` (opcional) | `resumen`, `html` |
+| `POST /etiquetas` | `pdf_pb` (y `pdf_pb_2`…), `csv_etiquetas`, `nombre`, `enlaces` (JSON `{archivo: url}`), `qr_mm` (opcional; 15 o 17 mm según la hoja), `hoja_etiquetas` (opcional: `J-5260` o `J-5261`), `pilas` (opcional, JSON `{llave: {mesa, num}}`) | `resumen`, `html`, `hoja_etiquetas` (en la que salieron) |
 
 El servicio no guarda nada entre llamadas. Flujo: `/procesar` → quien llama
 sube las hojas y obtiene sus enlaces → `/etiquetas` con esos enlaces.

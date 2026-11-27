@@ -80,12 +80,12 @@ async def _formulario(request: Request):
     return pdfs, csv_bytes, campos
 
 
-def _procesar(pdfs, csv_bytes: bytes, nombre: str, url_de, qr_mm: float, formato: str,
-              con_hojas: bool = True):
+def _procesar(pdfs, csv_bytes: bytes, nombre: str, url_de, qr_mm, formato: str,
+              con_hojas: bool = True, hoja: str = 'J-5260', pilas=None):
     if formato not in MIME:
         raise HTTPException(400, "formato debe ser 'png' o 'pdf'.")
     try:
-        r = qr.procesar(pdfs, qr.decodificar(csv_bytes), nombre, url_de, qr_mm, formato, con_hojas)
+        r = qr.procesar(pdfs, qr.decodificar(csv_bytes), nombre, url_de, qr_mm, formato, con_hojas, hoja, pilas)
     except HTTPException:
         raise
     except Exception as e:                                   # PDF dañado, etc.
@@ -123,7 +123,9 @@ async def procesar(request: Request):
 @app.post('/etiquetas', dependencies=[Depends(verificar_clave)])
 async def etiquetas(request: Request):
     """Paso 2: con los enlaces de Drive ({archivo: url}) devuelve el HTML con QR.
-    Una hoja sin enlace en el mapa sale sin QR (etiqueta idéntica a la actual)."""
+    Una hoja sin enlace en el mapa sale sin QR (etiqueta idéntica a la actual).
+    hoja_etiquetas: 'J-5260' (por omisión) o 'J-5261'; pilas: JSON
+    {llave de etiqueta: {mesa, num}} para la J-5261. Contesta en qué hoja salieron."""
     pdfs, csv_bytes, campos = await _formulario(request)
     try:
         mapa = json.loads(campos['enlaces'])
@@ -131,12 +133,21 @@ async def etiquetas(request: Request):
     except Exception:
         raise HTTPException(400, 'enlaces debe ser un JSON {"archivo": "url"}.')
     mapa = {str(k): str(v) for k, v in mapa.items() if str(v).lower().startswith('http')}
+    hoja = qr.hoja_etiquetas(campos.get('hoja_etiquetas'))
     try:
-        qr_mm = float(campos.get('qr_mm') or 15)
+        qr_mm = float(campos['qr_mm']) if campos.get('qr_mm') else qr.HOJAS[hoja]['qr_mm']
     except ValueError:
         raise HTTPException(400, 'qr_mm debe ser un número.')
     if not 8 <= qr_mm <= 20:
         raise HTTPException(400, 'qr_mm debe estar entre 8 y 20.')
+    try:
+        pilas = json.loads(campos['pilas']) if campos.get('pilas') else {}
+        assert isinstance(pilas, dict)
+    except Exception:
+        raise HTTPException(400, 'pilas debe ser un JSON {"llave": {"mesa": "...", "num": "..."}}.')
+    pilas = {str(k): {'mesa': str(v.get('mesa', '')), 'num': str(v.get('num', ''))}
+             for k, v in pilas.items() if isinstance(v, dict)}
     formato = campos.get('formato') or qr.FORMATO_HOJAS
-    r = await run_in_threadpool(_procesar, pdfs, csv_bytes, campos.get('nombre', ''), mapa.get, qr_mm, formato, False)
-    return {'resumen': r['resumen'], 'html': r['html']}
+    r = await run_in_threadpool(_procesar, pdfs, csv_bytes, campos.get('nombre', ''), mapa.get, qr_mm, formato, False,
+                                hoja, pilas)
+    return {'resumen': r['resumen'], 'html': r['html'], 'hoja_etiquetas': r['hoja']}

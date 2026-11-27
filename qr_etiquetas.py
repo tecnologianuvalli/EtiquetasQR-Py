@@ -10,7 +10,8 @@ MUEBLE + TIPO DE PIEZA (sin usar medidas) y genera:
   hojas/<codigo>.png    Una imagen por mueble + tipo de pieza (o .pdf con --formato pdf)
   reporte_match.csv     Qué enlazó, a qué páginas de PB, y qué no
   etiquetas_qr.html     Las etiquetas, con el MISMO formato que la WebApp
-                        (Avery 5160, 3 x 10, Carta) más el QR
+                        (J-5260 / Avery 5160, 3 x 10, Carta; o la J-5261, 2 x 10,
+                        con número de pila) más el QR
 
 El HTML se imprime igual que el de la WebApp: Chrome, escala 100 %, márgenes
 "Ninguno".
@@ -46,8 +47,6 @@ from PIL import Image
 from pypdf import PdfReader, PdfWriter
 from reportlab.pdfbase.pdfmetrics import stringWidth
 
-POR_HOJA = 30
-
 # ============================================================================
 # CSS — copia literal de _CSS_ETIQUETAS de la WebApp (NO editar aquí sin
 # editar allá). La geometría Avery 5160 vive en .hoja y .grid.
@@ -80,9 +79,30 @@ CSS_ETIQUETAS = (
     '.et-pieza .mueble{font-weight:700;font-size:8.5pt}'
     '.et-pieza .inv{align-self:center;display:inline-block;max-width:100%;background:#000;color:#fff;font-weight:800;font-size:8.5pt;border-radius:2px;padding:0 2mm;margin:1px 0}'
     '#modo-recuadro:checked ~ .contenido .et-pieza .inv{display:block;max-width:none;background:none;color:#000;font-weight:800;font-size:9.5pt;border-radius:0;padding:0;margin:0}'
+    '.h-5261 .hoja{padding:.5in .15625in}'
+    '.h-5261 .grid{grid-template-columns:repeat(2,4in);column-gap:.1875in}'
+    '.et-pila{flex-direction:row;align-items:center;gap:1.5mm}'
+    '.et-pila .txt{flex:1 1 0;min-width:0;display:flex;flex-direction:column;justify-content:center;text-align:center}'
+    '.pila{flex:0 0 17mm;align-self:stretch;box-sizing:border-box;border:.5mm solid #000;border-radius:1.2mm;margin-right:.5mm;display:flex;flex-direction:column;overflow:hidden;text-align:center}'
+    '.pila .mesa{background:#000;color:#fff;font-weight:800;font-size:6pt;line-height:1.3;white-space:nowrap;overflow:hidden;min-height:2.6mm}'
+    '.pila .num{flex:1;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:34pt;line-height:1;letter-spacing:-.02em}'
+    '.pila .num.n3{font-size:24pt}'
     '@media screen{body{background:#e5e7eb}.hoja{background:#fff;box-shadow:0 1px 6px rgba(0,0,0,.25);margin:14px auto}}'
     '@media print{.barra{display:none!important}}'
 )
+
+# Hojas de etiquetas (Carta) — espejo de HOJAS_ETIQUETAS de la WebApp. J-5260 =
+# Avery 5160, la de siempre; J-5261 = Avery 5161 (2 x 10 de 4 x 1 in), con un
+# recuadro de pila de PILA_MM a la izquierda (.pila: 17 mm + .5 mm de margen).
+HOJAS = {
+    'J-5260': dict(por_hoja=30, clase='', pila=False, ancho_in=2.625, qr_mm=15, texto='J-5260 · 30 por hoja (3×10)'),
+    'J-5261': dict(por_hoja=20, clase='h-5261', pila=True, ancho_in=4.0, qr_mm=17, texto='J-5261 · 20 por hoja (2×10)'),
+}
+PILA_MM = 17.5
+
+
+def hoja_etiquetas(hoja):
+    return hoja if hoja in HOJAS else 'J-5260'
 
 # Único agregado al CSS: la etiqueta de pieza CON QR pasa a dos columnas
 # (texto | QR). La etiqueta sin QR queda idéntica a la de la WebApp.
@@ -889,6 +909,33 @@ def _svg_qr(url):
     return segno.make(url, error='m', micro=False).svg_inline(border=2, omitsize=True)
 
 
+def _num_js(v):
+    """Como _mnum() de la WebApp (parseFloat): "600.00" -> "600", "400,0" -> "400",
+    "119.50" -> "119.5". Si no empieza con un número, el texto tal cual."""
+    s = str(v if v is not None else '').strip()
+    m = re.match(r'[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?', s.replace(',', '.', 1))
+    if not m:
+        return s
+    n = float(m.group(0))
+    return str(int(n)) if n == int(n) else repr(n)
+
+
+def llave_corte(it):
+    """Port de llaveCorteEtiqueta() de la WebApp: casa la etiqueta con su fila del
+    despiece, y con ella la WebApp manda la pila de cada pieza."""
+    c = list(it.get('cantos') or []) + [''] * 4
+    z = lambda v: str(v if v is not None else '').strip()      # noqa: E731
+    return '|'.join([z(it.get('tipo_pieza')), _num_js(it.get('largo')), _num_js(it.get('ancho')),
+                     _num_js(it.get('espesor')), z(it.get('panelSKU'))] + [z(x) for x in c[:4]])
+
+
+def _recuadro_pila(p):
+    """Mesa y número de pila (J-5261), ya armados por la WebApp: {mesa, num}."""
+    num = str(p.get('num', '')) if p else '—'
+    return (f'<div class="pila"><div class="mesa">{_esc(p.get("mesa", "") if p else "")}</div>'
+            f'<div class="num{" n3" if len(num) > 2 else ""}">{_esc(num)}</div></div>')
+
+
 def _linea(clase, texto, pt, negrita, ancho_pt, dos_lineas=False):
     """Línea de una etiqueta CON QR. Si el texto no cabe en el ancho que deja
     el QR se reduce la letra; si aun así no cabe y dos_lineas=True, se parte en
@@ -909,21 +956,33 @@ def _linea(clase, texto, pt, negrita, ancho_pt, dos_lineas=False):
     return f'<div class="l {clase}"' + (f' style="{estilo}"' if estilo else '') + f'>{_esc(texto)}</div>'
 
 
-def generar_html_etiquetas(nombre_opti, items, enlaces=None, qr_mm=15):
+def generar_html_etiquetas(nombre_opti, items, enlaces=None, qr_mm=None, hoja='J-5260', pilas=None):
     """enlaces: {clave del grupo: url}, con la clave que cruzar() dejó en
     it['_grupo'] (o (mueble, tipo_pieza) si no se cruzó). Sin enlace, la
-    etiqueta sale exactamente como la de la WebApp."""
+    etiqueta sale exactamente como la de la WebApp.
+    hoja: 'J-5260' (3 x 10, la de siempre) o 'J-5261' (2 x 10, con pila).
+    pilas: {llave_corte(it): {mesa, num}} para la J-5261 (lo arma la WebApp).
+    qr_mm: tamaño del QR; por omisión, el de la hoja (15 o 17 mm)."""
     enlaces = enlaces or {}
+    pilas = pilas or {}
+    h = HOJAS[hoja_etiquetas(hoja)]
+    qr_mm = qr_mm or h['qr_mm']
+    por_hoja = h['por_hoja']
     nombre = _esc(nombre_opti or '')
     n_piezas = sum(1 for it in items if it['tipo'] != 'panel')
     n_paneles = len(items) - n_piezas
     n_unicos = len({it['esquema'] for it in items if it['tipo'] == 'panel'})
-    n_hojas = max(1, -(-len(items) // POR_HOJA))
+    n_hojas = max(1, -(-len(items) // por_hoja))
     n_qr = 0
 
-    # Ancho útil del texto junto al QR: 2.625in - relleno 2mm x2 - QR - separación
-    ancho_txt = (2.625 * 72 - (4 + qr_mm + QR_GAP_MM) * MM_A_PT) * 0.95
+    # Ancho útil del texto junto al QR: ancho de la etiqueta - relleno 2mm x2 - QR -
+    # separación (y en la J-5261, el recuadro de pila con su separación)
+    resto_mm = 4 + qr_mm + QR_GAP_MM + ((PILA_MM + QR_GAP_MM) if h['pila'] else 0)
+    ancho_txt = (h['ancho_in'] * 72 - resto_mm * MM_A_PT) * 0.95
     ancho_inv = ancho_txt - 4 * MM_A_PT          # los recuadros llevan 2mm por lado
+
+    def pila(it):
+        return _recuadro_pila(pilas.get(llave_corte(it))) if h['pila'] else ''
 
     def etiqueta(it):
         nonlocal n_qr
@@ -939,16 +998,17 @@ def generar_html_etiquetas(nombre_opti, items, enlaces=None, qr_mm=15):
                     '</div>')
         url = enlaces.get(it.get('_grupo') or (it['mueble'], it['tipo_pieza']))
         if not url:
-            return ('<div class="et et-pieza">'
-                    f'<div class="l fuerte">{nombre}</div>'
-                    f'<div class="l inv">{_esc(it["proyecto"])}</div>'
-                    f'<div class="l mat">{_esc(it["material"])}</div>'
-                    f'<div class="l mueble">{_esc(it["mueble"])}</div>'
-                    f'<div class="l inv">{_esc(tipo_pieza_etiqueta(it["tipo_pieza"]))}</div>'
-                    f'<div class="l medidas">{_esc(it["medidas"])}</div>'
-                    '</div>')
+            texto = (f'<div class="l fuerte">{nombre}</div>'
+                     f'<div class="l inv">{_esc(it["proyecto"])}</div>'
+                     f'<div class="l mat">{_esc(it["material"])}</div>'
+                     f'<div class="l mueble">{_esc(it["mueble"])}</div>'
+                     f'<div class="l inv">{_esc(tipo_pieza_etiqueta(it["tipo_pieza"]))}</div>'
+                     f'<div class="l medidas">{_esc(it["medidas"])}</div>')
+            if not h['pila']:
+                return '<div class="et et-pieza">' + texto + '</div>'
+            return '<div class="et et-pieza et-pila">' + pila(it) + '<div class="txt">' + texto + '</div></div>'
         n_qr += 1
-        return ('<div class="et et-pieza et-qr"><div class="txt">' +
+        return (f'<div class="et et-pieza et-qr{" et-pila" if h["pila"] else ""}">' + pila(it) + '<div class="txt">' +
                 _linea('fuerte', nombre_opti or '', 8, True, ancho_txt) +
                 _linea('inv', it['proyecto'], 8.5, True, ancho_inv) +
                 _linea('mat', it['material'], 6.5, False, ancho_txt) +
@@ -958,9 +1018,9 @@ def generar_html_etiquetas(nombre_opti, items, enlaces=None, qr_mm=15):
                 f'</div><div class="qr">{_svg_qr(url)}</div></div>')
 
     hojas = ''
-    for h in range(0, len(items), POR_HOJA):
+    for i in range(0, len(items), por_hoja):
         hojas += ('<div class="hoja"><div class="grid">' +
-                  ''.join(etiqueta(it) for it in items[h:h + POR_HOJA]) + '</div></div>')
+                  ''.join(etiqueta(it) for it in items[i:i + por_hoja]) + '</div></div>')
     if not items:
         hojas = ('<p style="padding:24px;font-family:Arial;font-size:14px">'
                  'El CSV no contiene etiquetas de pieza ni de esquema de corte. '
@@ -971,9 +1031,10 @@ def generar_html_etiquetas(nombre_opti, items, enlaces=None, qr_mm=15):
               '<label class="btn" for="modo-recuadro">Alternar estilo de resalte</label>'
               f'<span class="hint">{n_piezas} etiqueta(s) de pieza ({n_qr} con QR) · {n_paneles} de esquema'
               + (f' ({n_unicos} únicos)' if n_unicos < n_paneles else '') +
-              f' · {n_hojas} hoja(s) Carta · Avery 5160 (3×10)</span>'
+              f' · {n_hojas} hoja(s) Carta · {h["texto"]}</span>'
               '<span class="hint">Al imprimir: escala 100% (sin “ajustar a página”) y márgenes “Ninguno”.</span>'
-              '</div><input type="checkbox" id="modo-recuadro"><div class="contenido">'
+              '</div><input type="checkbox" id="modo-recuadro">'
+              f'<div class="contenido{" " + h["clase"] if h["clase"] else ""}">'
               + hojas + '</div>')
     css = CSS_ETIQUETAS + CSS_QR % dict(gap=QR_GAP_MM, qr=f'{qr_mm:g}')
     return ('<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">'
@@ -984,10 +1045,12 @@ def generar_html_etiquetas(nombre_opti, items, enlaces=None, qr_mm=15):
 # ============================================================================
 # 5) Punto de entrada único (lo que llamará la API)
 # ============================================================================
-def procesar(pdf_pb, csv_texto, nombre_opti, url_de=None, qr_mm=15, formato=None, con_hojas=True):
+def procesar(pdf_pb, csv_texto, nombre_opti, url_de=None, qr_mm=None, formato=None, con_hojas=True,
+             hoja='J-5260', pilas=None):
     """pdf_pb: ruta o bytes, o lista de ellos / de (nombre, bytes) para varios PDF.
     url_de: función archivo ('<codigo>.<ext>') -> url (o None para no generar
-    etiquetas). Devuelve dict con grupos, hojas, reporte, html, resumen.
+    etiquetas). hoja y pilas: ver generar_html_etiquetas().
+    Devuelve dict con grupos, hojas, reporte, html, hoja, resumen.
     resumen.pdfs dice cuántas etiquetas cubrió cada PDF: uno con 0 seguramente
     no corresponde a este corte."""
     # Uno o varios PDF de PB: un corte por nivel junta varios prototipos (closets).
@@ -1008,7 +1071,8 @@ def procesar(pdf_pb, csv_texto, nombre_opti, url_de=None, qr_mm=15, formato=None
     total = sum(g['etiquetas'] for g in grupos.values())
     return dict(
         grupos=grupos, hojas=hojas, reporte=reporte_filas(grupos, piezas_pb, formato),
-        html=generar_html_etiquetas(nombre_opti, parse['items'], enlaces, qr_mm) if url_de else None,
+        html=generar_html_etiquetas(nombre_opti, parse['items'], enlaces, qr_mm, hoja, pilas) if url_de else None,
+        hoja=hoja_etiquetas(hoja),
         resumen=dict(
             hojas_pb=len(piezas_pb), archivos=sum(1 for g in grupos.values() if g['paginas']),
             peso_kb=round(sum(map(len, hojas.values())) / 1024), etiquetas=total, paneles=parse['paneles'],
