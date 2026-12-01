@@ -42,6 +42,7 @@ import unicodedata
 from collections import OrderedDict, defaultdict
 
 import pypdfium2 as pdfium
+import pypdfium2.raw as pdfium_c
 import segno
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
@@ -218,7 +219,7 @@ def parsear_etiquetas_opticut(raw_text):
 # ============================================================================
 RE_PIEZA = re.compile(
     r'^(?P<ref>.+?)\s+(?P<mat>\S+)\s+Altura:\s*(?P<alto>[\d.]+)\s+Anchura:\s*(?P<ancho>[\d.]+)\s+'
-    r'Espesor:\s*(?P<esp>[\d.]+)\s+Cantidad:\s*\d+')
+    r'Espesor:\s*(?P<esp>[\d.]+)\s+Cantidad:\s*(?P<cant>\d+)')
 RE_PAGINA = re.compile(r'^P[áa]gina\s+\d+/\d+')
 
 # ¿La hoja lleva trabajo? Se decide por lo que PB dibuja en ella, sin lista de
@@ -234,6 +235,97 @@ RE_COTA_OPERACION = re.compile(r'\b[A-Z]{1,3}\s*\(\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+
 def lleva_trabajo(lineas_de_la_hoja):
     """lineas_de_la_hoja: el texto de la hoja DESPUÉS del renglón de la pieza."""
     return any(RE_PARAMETRO.search(l) or RE_COTA_OPERACION.search(l) for l in lineas_de_la_hoja)
+
+
+# ---------------------------------------------------------------------------
+# Perforaciones de la hoja (campo `perforaciones` de /procesar)
+# ---------------------------------------------------------------------------
+# PB pone en la hoja una leyenda por broca y una cota por barreno:
+#   "Taladro B (9) Diametro: 8 Profundidad: Pasante (0)"   -> 9 barrenos Ø8 pasantes
+#   "B (751.5, 22)"                                        -> a 751.5 a lo largo del canto y a 22 de él
+# La letra solo vale en ese PDF (la misma broca cambia de letra entre PDF): la
+# broca se identifica por diámetro y profundidad ("8xP", "5x36").
+# El canto de cada cota sale de dónde está dibujado su texto: afuera del
+# contorno de la pieza, del lado de su canto (I, D, S, B). PB mide cada canto
+# en sentido antihorario: abajo desde la esquina izquierda, a la derecha desde
+# abajo, arriba desde la derecha y a la izquierda desde arriba.
+_NUM = r'-?\d+(?:\.\d+)?'
+RE_LEYENDA = re.compile(
+    r'\b(?P<letra>[A-Z]{1,3})\s*\((?P<n>\d+)\)\s*Diametro:\s*(?P<d>' + _NUM + r')\s*Profundidad:\s*'
+    r'(?:(?P<pasante>Pasante)(?:\s*\(\s*' + _NUM + r'\s*\))?|(?P<p>' + _NUM + r'))')
+RE_COTA = re.compile(r'\b(?P<letra>[A-Z]{1,3})\s*\(\s*(?P<a>' + _NUM + r')\s*,\s*(?P<d>' + _NUM + r')\s*\)')
+RE_CARA = re.compile(r'\bCara\s+(\d)')
+
+
+def _clave_broca(d, p):
+    return f"{d:g}x{'P' if p == 'P' else format(p, 'g')}"
+
+
+def _contorno_pieza(pagina, alto, ancho):
+    """(izq, abajo, der, arriba) del contorno de la pieza: el trazo más grande con la
+    proporción de la pieza (Anchura en horizontal, Altura en vertical)."""
+    proporcion = ancho / alto
+    mejor, area = None, 0
+    for obj in pagina.get_objects(max_depth=3):
+        if obj.type != pdfium_c.FPDF_PAGEOBJ_PATH:
+            continue
+        l, b, r, t = obj.get_bounds()
+        w, h = r - l, t - b
+        if w < 1 or h < 1 or abs(w / h - proporcion) > 0.03 * proporcion + 0.02:
+            continue
+        if w * h > area:
+            mejor, area = (l, b, r, t), w * h
+    return mejor
+
+
+def _canto_de_cota(textpage, desde, hasta, contorno):
+    """'I', 'D', 'S' o 'B': el lado del contorno por fuera del cual está el texto de la
+    cota; '' si no se sabe (sin contorno, o el texto está dentro)."""
+    if not contorno:
+        return ''
+    l1, b1, r1, t1 = textpage.get_charbox(desde)
+    l2, b2, r2, t2 = textpage.get_charbox(hasta)
+    x, y = (min(l1, l2) + max(r1, r2)) / 2, (min(b1, b2) + max(t1, t2)) / 2
+    l, b, r, t = contorno
+    fuera = {'I': l - x, 'D': x - r, 'S': y - t, 'B': b - y}
+    lados = [k for k, v in fuera.items() if v > 0]
+    return max(lados, key=fuera.get) if lados else ''
+
+
+def leer_perforacion(pagina, textpage, alto, ancho):
+    """Barrenos de una hoja de pieza de PB. Devuelve dict(brocas, puntos, cara, cuadra):
+    brocas  — {"8xP": {d, p, n}}: diámetro, profundidad ('P' = pasante) y cuántos;
+    puntos  — [[broca, canto, a, d]]: un barreno por cota (a: a lo largo del canto, d: distancia a él);
+    cara    — la cara que dibuja la hoja (1 o 2);
+    cuadra  — cada letra trae tantas cotas como dice su leyenda, cada cota tiene su canto y
+              no hay otra operación (ranura…). Si no cuadra, la hoja no se usa para decidir."""
+    texto = textpage.get_text_range()
+    i = texto.find('Cantidad:')
+    fin = texto.find('\n', i) if i >= 0 else -1
+    inicio = fin + 1 if fin >= 0 else len(texto)
+    zona = texto[inicio:]
+    brocas, letra_broca, esperadas = {}, {}, {}
+    sin_leyendas = list(zona)
+    for m in RE_LEYENDA.finditer(zona):
+        d = float(m['d'])
+        p = 'P' if m['pasante'] else float(m['p'])
+        clave = _clave_broca(d, p)
+        letra_broca[m['letra']] = clave
+        esperadas[m['letra']] = esperadas.get(m['letra'], 0) + int(m['n'])
+        brocas.setdefault(clave, dict(d=d, p=p, n=0))['n'] += int(m['n'])
+        sin_leyendas[m.start():m.end()] = ' ' * (m.end() - m.start())
+    resto = ''.join(sin_leyendas)
+    contorno = _contorno_pieza(pagina, alto, ancho)
+    puntos, cotas = [], defaultdict(int)
+    for m in RE_COTA.finditer(resto):
+        cotas[m['letra']] += 1
+        if m['letra'] in letra_broca:
+            puntos.append([letra_broca[m['letra']], _canto_de_cota(textpage, inicio + m.start(), inicio + m.end() - 1, contorno),
+                           float(m['a']), float(m['d'])])
+    cuadra = (dict(cotas) == esperadas and all(pt[1] for pt in puntos)
+              and not RE_PARAMETRO.search(resto))         # un parámetro suelto = otra operación
+    cara = RE_CARA.search(zona)
+    return dict(brocas=brocas, puntos=sorted(puntos), cara=int(cara.group(1)) if cara else None, cuadra=cuadra)
 
 
 def norm(texto):
@@ -376,7 +468,8 @@ PAGINAS_POR_PDF = 10000   # con varios PDF, la hoja n del PDF k es la página gl
 
 def leer_pb(pdf, indice=0):
     """pdf: ruta o bytes. Devuelve [dict(pagina, local, pdf, proyecto, mueble, ref, maquinado,
-    alto, ancho, esp, mat, huella)].
+    alto, ancho, esp, cantidad, mat, huella, perforacion)].
+    perforacion: barrenos de la hoja (leer_perforacion), o None si no lleva trabajo.
     alto/ancho/esp: medidas de la pieza en mm; mat: código del tablero (PB lo trunca con "...");
     huella: resumen del texto de las operaciones (sin encabezado): dos hojas con la misma
     huella llevan la misma perforación aunque sean de muebles distintos (gemelos).
@@ -387,7 +480,9 @@ def leer_pb(pdf, indice=0):
     doc = pdfium.PdfDocument(pdf)
     try:
         for num in range(1, len(doc) + 1):
-            texto = doc[num - 1].get_textpage().get_text_bounded() or ''
+            pagina = doc[num - 1]
+            textpage = pagina.get_textpage()
+            texto = textpage.get_text_bounded() or ''
             lineas = [l.strip() for l in re.split(r'[\r\n]+', texto) if l.strip()]
             ini = next((i + 1 for i, l in enumerate(lineas[:6]) if RE_PAGINA.match(l)), None)
             if ini is None or len(lineas) <= ini + 1:
@@ -403,11 +498,13 @@ def leer_pb(pdf, indice=0):
                 if mueble_actual and norm(mueble_actual).startswith(norm(_sin_puntos(mueble))):
                     mueble = mueble_actual
                 maquinado = lleva_trabajo(cuerpo[2:])
+                alto, ancho = float(m.group('alto')), float(m.group('ancho'))
                 piezas.append(dict(pagina=indice * PAGINAS_POR_PDF + num, local=num, pdf=indice,
                                    mueble=mueble, ref=m.group('ref').strip(),
-                                   maquinado=maquinado, alto=float(m.group('alto')),
-                                   ancho=float(m.group('ancho')), esp=float(m.group('esp')),
-                                   mat=m.group('mat'),
+                                   maquinado=maquinado, alto=alto, ancho=ancho, esp=float(m.group('esp')),
+                                   cantidad=int(m.group('cant')), mat=m.group('mat'),
+                                   perforacion=leer_perforacion(pagina, textpage, alto, ancho)
+                                   if maquinado and alto > 0 and ancho > 0 else None,
                                    huella=hashlib.sha1('\n'.join(cuerpo[2:]).encode()).hexdigest()[:12]))
             elif re.match(r'^Altura\s+[\d.]+\s*mm', cuerpo[1]):
                 mueble_actual = cuerpo[0]       # portada de mueble
