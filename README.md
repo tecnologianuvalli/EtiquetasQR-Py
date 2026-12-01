@@ -186,7 +186,7 @@ Todas las llamadas, menos `/salud`, llevan el header `X-API-Key`.
 | Endpoint | Entrada (multipart) | Salida (JSON) |
 |---|---|---|
 | `GET /salud` | — | `{"ok": true}` |
-| `POST /procesar` | `pdf_pb` (y `pdf_pb_2`, `pdf_pb_3`… con varios), `csv_etiquetas`, `nombre`, `formato` (opcional) | `resumen`, `reporte`, `hojas: [{archivo, mime, base64}]` |
+| `POST /procesar` | `pdf_pb` (y `pdf_pb_2`, `pdf_pb_3`… con varios), `csv_etiquetas`, `nombre`, `formato` (opcional) | `resumen`, `reporte`, `hojas: [{archivo, mime, base64}]`, `perforaciones` |
 | `POST /etiquetas` | `pdf_pb` (y `pdf_pb_2`…), `csv_etiquetas`, `nombre`, `enlaces` (JSON `{archivo: url}`), `qr_mm` (opcional; 15 o 17 mm según la hoja), `hoja_etiquetas` (opcional: `J-5260` o `J-5261`), `pilas` (opcional, JSON `{llave: {mesa, num}}`) | `resumen`, `html`, `hoja_etiquetas` (en la que salieron) |
 
 El servicio no guarda nada entre llamadas. Flujo: `/procesar` → quien llama
@@ -194,6 +194,31 @@ sube las hojas y obtiene sus enlaces → `/etiquetas` con esos enlaces.
 
 Errores: 401 clave inválida, 400 parámetros mal formados, 413 archivo mayor a
 30 MB, 422 el PDF o el CSV no son lo esperado.
+
+### Perforaciones (`perforaciones` de `/procesar`)
+
+De cada hoja de pieza se leen sus barrenos: la leyenda (`Taladro B (9) Diametro: 8
+Profundidad: Pasante (0)`) y una cota por barreno (`B (751.5, 22)`: a lo largo del
+canto y distancia a él). La broca se identifica por diámetro y profundidad (`8xP`,
+`5x36`), no por la letra, que cambia entre PDF. El canto de cada cota (I, D, S, B)
+sale de dónde está dibujado su texto respecto al contorno de la pieza; PB mide cada
+canto en sentido antihorario. Una hoja *cuadra* si cada letra trae tantas cotas como
+dice su leyenda y no hay otra operación; si no cuadra, la WebApp no la usa para decidir.
+
+```
+perforaciones: {
+  version: 1,
+  patrones:  { "<id>": { alto, ancho, cara, cuadra, brocas: {"8xP": {d, p, n}}, puntos: [["8xP", "D", 751.5, 22]] } },
+  por_llave: { "<llave de etiqueta>": { etiquetas: 3, sin_pb: 0, hojas: {"<id>": 2, "-": 1} } },
+  no_cuadran: 0
+}
+```
+
+`por_llave` usa la misma llave con la que la WebApp manda las pilas. `hojas` cuenta
+piezas de PB por patrón (`-` = sin barrenos); `sin_pb` son las etiquetas que no se
+cruzaron con PB. La WebApp decide con esto qué filas van a Taladro o Embisagradora y
+en qué orden; el servicio solo lee. `PB_EJEMPLOS=<carpeta> python test_perforaciones.py`
+revisa además PDF reales (no se versionan).
 
 ## Por qué imágenes y no un PDF por mueble
 

@@ -35,6 +35,7 @@ import difflib
 import hashlib
 import html
 import io
+import json
 import os
 import re
 import sys
@@ -893,6 +894,7 @@ def cruzar(items, piezas_pb):
                 g['excluida'] = True
                 g['nota'] = ('Excluida: su hoja de PB no trae operaciones (pág. ' +
                              _paginas_txt(g['paginas'], por_pagina, varios) + ')')
+                g['paginas_sin_operaciones'] = g['paginas']    # para resumen_perforaciones
                 g['paginas'] = []
             grupos[clave] = g
             for it, _ in sub:
@@ -977,6 +979,52 @@ def reporte_filas(grupos, piezas_pb, ext='png'):
                           _paginas_txt([p['pagina']], por_pagina, varios) if varios else p['pagina'], '',
                           'Hoja de PB que ninguna etiqueta usa'])
     return filas
+
+
+def _id_patron(p, patrones):
+    """Id de la perforación de una hoja; la guarda en patrones la primera vez.
+    '-' = hoja sin barrenos (sin operaciones, o con operaciones que no son taladro y sí cuadran)."""
+    perf = p.get('perforacion')
+    if not perf or (not perf['brocas'] and perf['cuadra']):
+        return '-'
+    patron = dict(alto=p['alto'], ancho=p['ancho'], cara=perf['cara'], cuadra=perf['cuadra'],
+                  brocas=perf['brocas'], puntos=perf['puntos'])
+    pid = hashlib.sha1(json.dumps(patron, sort_keys=True).encode()).hexdigest()[:10]
+    patrones.setdefault(pid, patron)
+    return pid
+
+
+def resumen_perforaciones(items, grupos, piezas_pb):
+    """Campo `perforaciones` de /procesar: qué barrenos llevan las piezas de cada fila.
+    patrones — cada perforación distinta una vez: {id: alto, ancho, cara, cuadra, brocas, puntos}
+               (ver leer_perforacion; alto y ancho son los de la hoja de PB).
+    por_llave — por llave de etiqueta (llave_corte, la misma con que la WebApp manda las pilas):
+        etiquetas — cuántas etiquetas tienen esa llave;
+        sin_pb    — cuántas no se cruzaron con una hoja de PB (para ellas decide el catálogo);
+        hojas     — piezas de PB por patrón ('-' = sin barrenos), contando la Cantidad de cada
+                    hoja una sola vez. Una etiqueta con varias hojas (tres fondos de cajón
+                    iguales en PB, uno con barrenos de más) aporta todas: no se sabe cuál es.
+    no_cuadran — hojas de PB con operaciones que no se pudieron leer completas."""
+    por_pagina = {p['pagina']: p for p in piezas_pb}
+    patrones, por_llave, vistas = {}, OrderedDict(), defaultdict(set)
+    for it in items:
+        if it.get('tipo') != 'pieza' or '_grupo' not in it:
+            continue
+        g = grupos[it['_grupo']]
+        llave = llave_corte(it)
+        e = por_llave.setdefault(llave, dict(etiquetas=0, sin_pb=0, hojas={}))
+        e['etiquetas'] += 1
+        paginas = g['paginas'] or g.get('paginas_sin_operaciones') or []
+        if not paginas:
+            e['sin_pb'] += 1
+            continue
+        for n in paginas:
+            if n not in vistas[llave]:
+                vistas[llave].add(n)
+                pid = _id_patron(por_pagina[n], patrones)
+                e['hojas'][pid] = e['hojas'].get(pid, 0) + por_pagina[n].get('cantidad', 1)
+    no_cuadran = sum(1 for p in piezas_pb if p.get('perforacion') and not p['perforacion']['cuadra'])
+    return dict(version=1, patrones=patrones, por_llave=por_llave, no_cuadran=no_cuadran)
 
 
 # ============================================================================
@@ -1147,7 +1195,7 @@ def procesar(pdf_pb, csv_texto, nombre_opti, url_de=None, qr_mm=None, formato=No
     """pdf_pb: ruta o bytes, o lista de ellos / de (nombre, bytes) para varios PDF.
     url_de: función archivo ('<codigo>.<ext>') -> url (o None para no generar
     etiquetas). hoja y pilas: ver generar_html_etiquetas().
-    Devuelve dict con grupos, hojas, reporte, html, hoja, resumen.
+    Devuelve dict con grupos, hojas, reporte, perforaciones, html, hoja, resumen.
     resumen.pdfs dice cuántas etiquetas cubrió cada PDF: uno con 0 seguramente
     no corresponde a este corte."""
     # Uno o varios PDF de PB: un corte por nivel junta varios prototipos (closets).
@@ -1168,6 +1216,7 @@ def procesar(pdf_pb, csv_texto, nombre_opti, url_de=None, qr_mm=None, formato=No
     total = sum(g['etiquetas'] for g in grupos.values())
     return dict(
         grupos=grupos, hojas=hojas, reporte=reporte_filas(grupos, piezas_pb, formato),
+        perforaciones=resumen_perforaciones(parse['items'], grupos, piezas_pb),
         html=generar_html_etiquetas(nombre_opti, parse['items'], enlaces, qr_mm, hoja, pilas) if url_de else None,
         hoja=hoja_etiquetas(hoja),
         resumen=dict(

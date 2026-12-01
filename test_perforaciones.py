@@ -158,6 +158,117 @@ def test_ejemplos_reales_cuadran():
                 assert canto in ('I', 'D', 'S', 'B') and 0 <= a <= largo, (nombre, p['local'], broca, canto, a, d)
 
 
+# --- Fase 2: resumen por llave de etiqueta en /procesar ----------------------
+CAJ = 'GACAJ-3C2V-EXT-75-70-60-F15MM'
+CON_CINCO = dict(brocas={'5x36': dict(d=5.0, p=36.0, n=2), '5x5': dict(d=5.0, p=5.0, n=1)},
+                 puntos=[['5x36', 'B', 40.0, 7.5], ['5x36', 'S', 40.0, 7.5], ['5x5', 'I', 100.0, 30.0]], cara=2, cuadra=True)
+SIN_CINCO = dict(brocas={'5x36': dict(d=5.0, p=36.0, n=2)},
+                 puntos=[['5x36', 'B', 40.0, 7.5], ['5x36', 'S', 40.0, 7.5]], cara=2, cuadra=True)
+
+
+def pb(pagina, ref, alto, ancho, perforacion, mueble=CAJ, cantidad=1):
+    return dict(pagina=pagina, local=pagina, pdf=0, proyecto='', mueble=mueble, ref=ref, alto=float(alto),
+                ancho=float(ancho), esp=15.0, cantidad=cantidad, maquinado=perforacion is not None,
+                mat='PAN-SAB-KRO...', huella=f'{ref}/{pagina}', perforacion=perforacion)
+
+
+def et(ref, largo, ancho, mueble=CAJ):
+    return dict(tipo='pieza', proyecto='Baño 1', material='KRONO', mueble=mueble, tipo_pieza=ref,
+                largo=f'{largo:.2f}', ancho=f'{ancho:.2f}', medidas=f'{largo} × {ancho}', panelSKU='PAN-A',
+                espesor='15.00', cantos=['C1', '', '', ''])
+
+
+def resumen(items, piezas):
+    grupos = q.cruzar(items, piezas)
+    return q.resumen_perforaciones(items, grupos, piezas)
+
+
+def test_fondos_iguales_que_perforan_distinto():
+    # Tres fondos de cajón iguales en PB; uno lleva barrenos de más. Las tres etiquetas
+    # enlazan a las tres hojas: se reporta cuántas piezas de PB llevan cada perforación.
+    piezas = [pb(10, 'Fondo Cajon', 478, 469, SIN_CINCO), pb(11, 'Fondo Cajon', 478, 469, SIN_CINCO),
+              pb(12, 'Fondo Cajon', 478, 469, CON_CINCO)]
+    items = [et('Fondo Cajon', 478, 469) for _ in range(3)]
+    r = resumen(items, piezas)
+    (llave,) = r['por_llave']
+    assert llave == q.llave_corte(items[0])
+    e = r['por_llave'][llave]
+    assert e['etiquetas'] == 3 and e['sin_pb'] == 0 and sorted(e['hojas'].values()) == [1, 2], e
+    assert len(r['patrones']) == 2 and r['version'] == 1
+    con = next(p for p in r['patrones'].values() if '5x5' in p['brocas'])
+    assert con['alto'] == 478 and con['ancho'] == 469 and con['cara'] == 2 and con['cuadra']
+
+
+def test_misma_perforacion_un_solo_patron():
+    piezas = [pb(10, 'Suelo', 570, 579, SIN_CINCO, mueble='A-1'), pb(20, 'Suelo', 570, 579, SIN_CINCO, mueble='B-2')]
+    items = [et('Suelo', 570, 579, mueble='A-1'), et('Suelo', 570, 579, mueble='B-2')]
+    r = resumen(items, piezas)
+    (e,) = r['por_llave'].values()
+    assert len(r['patrones']) == 1 and e == dict(etiquetas=2, sin_pb=0, hojas={next(iter(r['patrones'])): 2}), r
+
+
+def test_la_cantidad_de_la_hoja_cuenta():
+    r = resumen([et('Suelo', 570, 579) for _ in range(3)], [pb(10, 'Suelo', 570, 579, SIN_CINCO, cantidad=3)])
+    (e,) = r['por_llave'].values()
+    assert list(e['hojas'].values()) == [3], e
+
+
+def test_hoja_sin_operaciones_y_sin_enlace():
+    piezas = [pb(10, 'Travesaño', 100, 579, None), pb(11, 'Suelo', 570, 579, SIN_CINCO)]
+    items = [et('Travesaño', 100, 579), et('Travesaño', 100, 579), et('Repisa', 300, 579, mueble='NO-EXISTE')]
+    r = resumen(items, piezas)
+    tra = r['por_llave'][q.llave_corte(items[0])]
+    rep = r['por_llave'][q.llave_corte(items[2])]
+    assert tra == dict(etiquetas=2, sin_pb=0, hojas={'-': 1}), tra      # hoja de PB sin barrenos
+    assert rep == dict(etiquetas=1, sin_pb=1, hojas={}), rep            # sin hoja: decide el catálogo
+
+
+def test_procesar_devuelve_perforaciones():
+    pdf = pdf_pb([LATERAL])
+    csv_texto = 'Pa;2800;2070;PAN-A;15;REF\r\nPi;779;579;PAN-A;15;Lateral Derecho;;;;;GAFR-2P-72-90-60-R;Cocina 1'
+    r = q.procesar(pdf, csv_texto, 'CORTE 1', con_hojas=False)
+    (llave, e), = r['perforaciones']['por_llave'].items()
+    assert llave == 'Lateral Derecho|779|579|15|PAN-A||||' and e['sin_pb'] == 0, (llave, e)
+    (pid,) = e['hojas']
+    assert set(r['perforaciones']['patrones'][pid]['brocas']) == {'8xP', '5x8'}
+    assert r['perforaciones']['no_cuadran'] == 0
+
+
+def _llamar_procesar():
+    """POST /procesar sin red, con qr.procesar simulado: los campos de siempre y `perforaciones`."""
+    import asyncio
+    from starlette.requests import Request
+    import app as api
+
+    frontera = 'XXfronteraXX'
+    cuerpo = b''
+    for nombre, archivo, datos in [('pdf_pb', 'pb.pdf', b'%PDF-1.4 prueba'), ('csv_etiquetas', 'e.csv', b'Pa;1')]:
+        cuerpo += (f'--{frontera}\r\nContent-Disposition: form-data; name="{nombre}"; filename="{archivo}"\r\n'
+                   'Content-Type: application/octet-stream\r\n\r\n').encode() + datos + b'\r\n'
+    cuerpo += f'--{frontera}--\r\n'.encode()
+
+    async def recibir():
+        return {'type': 'http.request', 'body': cuerpo, 'more_body': False}
+    peticion = Request({'type': 'http', 'method': 'POST', 'path': '/procesar', 'query_string': b'',
+                        'headers': [(b'content-type', f'multipart/form-data; boundary={frontera}'.encode())]}, recibir)
+    perf = dict(version=1, patrones={}, por_llave={}, no_cuadran=0)
+
+    def procesar_falso(*args, **kw):
+        return dict(resumen=dict(pdfs=[dict(nombre='pb.pdf', hojas_pb=1)], etiquetas=1), reporte=[['estado']],
+                    hojas={'abc.png': b'png'}, perforaciones=perf)
+    original, api.qr.procesar = api.qr.procesar, procesar_falso
+    try:
+        return asyncio.run(api.procesar(peticion)), perf
+    finally:
+        api.qr.procesar = original
+
+
+def test_api_procesar_agrega_perforaciones_sin_cambiar_lo_demas():
+    r, perf = _llamar_procesar()
+    assert set(r) == {'resumen', 'reporte', 'hojas', 'perforaciones'}, set(r)
+    assert r['perforaciones'] == perf and r['hojas'][0]['archivo'] == 'abc.png'
+
+
 if __name__ == '__main__':
     pruebas = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_') and callable(f)]
     fallos = 0

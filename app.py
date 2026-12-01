@@ -3,7 +3,7 @@
 app.py — API del servicio de etiquetas con QR (Render Web Service).
 
   GET  /salud       -> {"ok": true}   (sirve para despertar el servicio)
-  POST /procesar    -> hojas de perforación partidas + reporte del cruce
+  POST /procesar    -> hojas de perforación partidas + reporte del cruce + barrenos por llave
   POST /etiquetas   -> HTML de etiquetas con los QR ya puestos
 
 Todas las llamadas (menos /salud) llevan el header X-API-Key. La clave se lee
@@ -117,6 +117,10 @@ async def procesar(request: Request):
         'hojas': [{'archivo': archivo, 'mime': MIME[formato],
                    'base64': base64.b64encode(datos).decode('ascii')}
                   for archivo, datos in r['hojas'].items()],
+        # Barrenos por llave de etiqueta (qr.resumen_perforaciones): la WebApp decide
+        # con ellos taladro / embisagrado y el orden de las pilas. Campo nuevo: quien no
+        # lo conoce lo ignora.
+        'perforaciones': r['perforaciones'],
     }
 
 
