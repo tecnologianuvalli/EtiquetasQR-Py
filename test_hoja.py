@@ -49,7 +49,8 @@ def con_grupo(its):
 
 def leer(html):
     paginas = [len(re.findall(r'<div class="et[ "]', h)) for h in html.split('<div class="hoja"><div class="grid">')[1:]]
-    pilas = re.findall(r'<div class="pila"><div class="mesa">([^<]*)</div><div class="num( n3)?">([^<]*)</div></div>', html)
+    pilas = re.findall(r'<div class="pila"><div class="mesa">([^<]*)</div><div class="num( n3)?">([^<]*)</div>'
+                       r'(?:<div class="resto">(?:<span>[^<]*</span>)*</div>)?</div>', html)
     return paginas, [(m, n, bool(chico)) for m, chico, n in pilas]
 
 
@@ -95,6 +96,21 @@ def test_j5261_sin_qr_igual_que_la_webapp():
                           '<div class="num">5</div></div><div class="txt"><div class="l fuerte">CORTE 9</div>'), lat
 
 
+def test_j5261_con_ruta_como_la_webapp():
+    # Diseño A: arriba la primera estación, el número y debajo el resto de la ruta.
+    its = con_grupo(items())
+    ruta = ['ENCH. 1 ×2', 'ENCH. 2', 'TAL.']
+    html = q.generar_html_etiquetas('CORTE 9', its, enlaces_de(its), hoja='J-5261',
+                                    pilas={LLAVE_LAT: {'mesa': 'ENCH. 1', 'num': '5', 'ruta': ruta}})
+    caja = ('<div class="pila"><div class="mesa">ENCH. 1 ×2</div><div class="num">5</div>'
+            '<div class="resto"><span>› ENCH. 2</span><span>› TAL.</span></div></div>')
+    assert html.count(caja) == 2, 'los 2 laterales, con el mismo HTML que la WebApp'
+    assert '.pila{flex:0 0 24mm;' in html, 'recuadro de 24 mm'
+    assert re.search(r'\.pila \.mesa\{[^}]*font-size:8pt', html) and re.search(r'\.pila \.resto\{[^}]*font-size:7pt', html)
+    sin_ruta = q.generar_html_etiquetas('CORTE 9', its, {}, hoja='J-5261', pilas={LLAVE_LAT: {'mesa': 'ENCH. 1', 'num': '5'}})
+    assert ('<div class="pila"><div class="mesa">ENCH. 1</div><div class="num">5</div></div>') in sin_ruta, 'sin ruta: la mesa, como antes'
+
+
 def test_numero_de_tres_cifras_mas_chico():
     its = con_grupo(items())
     html = q.generar_html_etiquetas('CORTE 9', its, {}, hoja='J-5261', pilas={LLAVE_LAT: {'mesa': 'ENCH. 1', 'num': '105'}})
@@ -109,8 +125,11 @@ def test_la_j5261_deja_mas_ancho_al_texto():
     enl = {it['_grupo']: 'https://x'}
     hoy = q.generar_html_etiquetas('C', [dict(it)], enl)
     nueva = q.generar_html_etiquetas('C', [dict(it)], enl, hoja='J-5261', pilas={})
-    assert re.search(r'class="l mueble" style="font-size', hoy), 'en la J-5260 el mueble largo se achica'
-    assert not re.search(r'class="l mueble" style=', nueva), 'en la J-5261 cabe a su tamaño'
+    # Con el recuadro de pila y ruta (24 mm) el mueble largo también se achica en la
+    # J-5261, pero menos que en la J-5260.
+    tam = lambda html: float((re.search(r'class="l mueble" style="font-size:([\d.]+)pt', html) or [0, 8.5])[1])
+    assert tam(hoy) < 8.5, 'en la J-5260 el mueble largo se achica'
+    assert tam(nueva) > tam(hoy), (tam(nueva), tam(hoy))
 
 
 def test_procesar_pasa_la_hoja_y_las_pilas():
@@ -161,6 +180,18 @@ def test_api_recibe_la_hoja_y_las_pilas():
 def test_api_sin_hoja_como_siempre():
     r, vistos = _llamar_etiquetas({'enlaces': '{}'})
     assert r['hoja_etiquetas'] == 'J-5260' and vistos == {'qr_mm': 15, 'hoja': 'J-5260', 'pilas': {}}, (r, vistos)
+
+
+def test_api_conserva_la_ruta():
+    import json
+    ruta = ['ENCH. 1 ×2', 'ENCH. 2', 'TAL.', 'EMB.?']
+    _, vistos = _llamar_etiquetas({'enlaces': '{}', 'hoja_etiquetas': 'J-5261',
+                                   'pilas': json.dumps({LLAVE_LAT: {'mesa': 'ENCH. 1', 'num': 5, 'ruta': ruta},
+                                                        'otra': {'mesa': 'TALADRO', 'num': 2, 'ruta': 'no es lista'},
+                                                        'larga': {'mesa': 'X', 'num': 1, 'ruta': ['A' * 40] * 20}})})
+    assert vistos['pilas'][LLAVE_LAT] == {'mesa': 'ENCH. 1', 'num': '5', 'ruta': ruta}, vistos['pilas'][LLAVE_LAT]
+    assert vistos['pilas']['otra'] == {'mesa': 'TALADRO', 'num': '2'}, 'una ruta que no es lista se ignora'
+    assert len(vistos['pilas']['larga']['ruta']) == 8 and all(len(x) == 24 for x in vistos['pilas']['larga']['ruta']), 'con tope'
 
 
 def test_api_pilas_mal_formadas():

@@ -166,10 +166,12 @@ WebApp; si cambia una, hay que cambiar la otra.
 
 **Hoja de etiquetas:** `hoja='J-5260'` (Avery 5160: 6.7 × 2.5 cm, 30 por hoja,
 la de siempre) o `hoja='J-5261'` (Avery 5161: 10.2 × 2.5 cm, 2 × 10, 20 por
-hoja). En la J-5261 cada pieza lleva a la izquierda un recuadro con su mesa y
-número de pila (`ENCH. 1` y el 5), el QR es de 17 mm y el texto tiene más ancho
-que en la J-5260, así que casi no se achica. Las pilas las manda la WebApp ya
-armadas, por llave de etiqueta: `{llave_corte(it): {mesa, num}}`. `HOJAS` y
+hoja). En la J-5261 cada pieza lleva a la izquierda un recuadro de 24 mm con su
+pila y su ruta: arriba la primera estación (`ENCH. 1 ×2`), el número de pila y
+debajo el resto de la ruta (`› ENCH. 2 › TAL. › EMB.`). El QR es de 17 mm; el
+texto se achica menos que en la J-5260. Las pilas las manda la WebApp ya
+armadas, por llave de etiqueta: `{llave_corte(it): {mesa, num, ruta}}` (`ruta`:
+lista de estaciones ya escritas; sin ella, el recuadro muestra la mesa). `HOJAS` y
 `llave_corte()` son espejo de `HOJAS_ETIQUETAS` y `llaveCorteEtiqueta()` de la
 WebApp; `test_hoja.py` tiene los mismos casos de la llave que
 `tests/etiquetas_hoja.js` de la WebApp.
@@ -187,7 +189,7 @@ Todas las llamadas, menos `/salud`, llevan el header `X-API-Key`.
 |---|---|---|
 | `GET /salud` | — | `{"ok": true}` |
 | `POST /procesar` | `pdf_pb` (y `pdf_pb_2`, `pdf_pb_3`… con varios), `csv_etiquetas`, `nombre`, `formato` (opcional) | `resumen`, `reporte`, `hojas: [{archivo, mime, base64}]`, `perforaciones` |
-| `POST /etiquetas` | `pdf_pb` (y `pdf_pb_2`…), `csv_etiquetas`, `nombre`, `enlaces` (JSON `{archivo: url}`), `qr_mm` (opcional; 15 o 17 mm según la hoja), `hoja_etiquetas` (opcional: `J-5260` o `J-5261`), `pilas` (opcional, JSON `{llave: {mesa, num}}`) | `resumen`, `html`, `hoja_etiquetas` (en la que salieron) |
+| `POST /etiquetas` | `pdf_pb` (y `pdf_pb_2`…), `csv_etiquetas`, `nombre`, `enlaces` (JSON `{archivo: url}`), `qr_mm` (opcional; 15 o 17 mm según la hoja), `hoja_etiquetas` (opcional: `J-5260` o `J-5261`), `pilas` (opcional, JSON `{llave: {mesa, num, ruta}}`) | `resumen`, `html`, `hoja_etiquetas` (en la que salieron) |
 
 El servicio no guarda nada entre llamadas. Flujo: `/procesar` → quien llama
 sube las hojas y obtiene sus enlaces → `/etiquetas` con esos enlaces.

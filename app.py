@@ -99,6 +99,15 @@ def _procesar(pdfs, csv_bytes: bytes, nombre: str, url_de, qr_mm, formato: str,
     return r
 
 
+def _pila(v):
+    """Pila de una etiqueta (J-5261): mesa, número y, si viene, la ruta de la pieza
+    (lista de estaciones ya escritas por la WebApp; con tope de 8 de 24 caracteres)."""
+    p = {'mesa': str(v.get('mesa', '')), 'num': str(v.get('num', ''))}
+    if isinstance(v.get('ruta'), list) and v['ruta']:
+        p['ruta'] = [str(x)[:24] for x in v['ruta'][:8]]
+    return p
+
+
 @app.get('/salud')
 def salud():
     return {'ok': True}
@@ -149,8 +158,7 @@ async def etiquetas(request: Request):
         assert isinstance(pilas, dict)
     except Exception:
         raise HTTPException(400, 'pilas debe ser un JSON {"llave": {"mesa": "...", "num": "..."}}.')
-    pilas = {str(k): {'mesa': str(v.get('mesa', '')), 'num': str(v.get('num', ''))}
-             for k, v in pilas.items() if isinstance(v, dict)}
+    pilas = {str(k): _pila(v) for k, v in pilas.items() if isinstance(v, dict)}
     formato = campos.get('formato') or qr.FORMATO_HOJAS
     r = await run_in_threadpool(_procesar, pdfs, csv_bytes, campos.get('nombre', ''), mapa.get, qr_mm, formato, False,
                                 hoja, pilas)

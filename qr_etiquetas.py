@@ -85,22 +85,24 @@ CSS_ETIQUETAS = (
     '.h-5261 .grid{grid-template-columns:repeat(2,4in);column-gap:.1875in}'
     '.et-pila{flex-direction:row;align-items:center;gap:1.5mm}'
     '.et-pila .txt{flex:1 1 0;min-width:0;display:flex;flex-direction:column;justify-content:center;text-align:center}'
-    '.pila{flex:0 0 17mm;align-self:stretch;box-sizing:border-box;border:.5mm solid #000;border-radius:1.2mm;margin-right:.5mm;display:flex;flex-direction:column;overflow:hidden;text-align:center}'
-    '.pila .mesa{background:#000;color:#fff;font-weight:800;font-size:6pt;line-height:1.3;white-space:nowrap;overflow:hidden;min-height:2.6mm}'
-    '.pila .num{flex:1;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:34pt;line-height:1;letter-spacing:-.02em}'
-    '.pila .num.n3{font-size:24pt}'
+    '.pila{flex:0 0 24mm;align-self:stretch;box-sizing:border-box;border:.5mm solid #000;border-radius:1.2mm;margin-right:.5mm;display:flex;flex-direction:column;overflow:hidden;text-align:center}'
+    '.pila .mesa{background:#000;color:#fff;font-weight:800;font-size:8pt;line-height:1.35;white-space:nowrap;overflow:hidden;min-height:3.4mm}'
+    '.pila .num{flex:1;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:28pt;line-height:1;letter-spacing:-.02em}'
+    '.pila .num.n3{font-size:20pt}'
+    '.pila .resto{font-weight:800;font-size:7pt;line-height:1.15;padding:0 .6mm .5mm;display:flex;flex-wrap:wrap;justify-content:center;column-gap:1mm}'
+    '.pila .resto span{white-space:nowrap}'
     '@media screen{body{background:#e5e7eb}.hoja{background:#fff;box-shadow:0 1px 6px rgba(0,0,0,.25);margin:14px auto}}'
     '@media print{.barra{display:none!important}}'
 )
 
 # Hojas de etiquetas (Carta) — espejo de HOJAS_ETIQUETAS de la WebApp. J-5260 =
 # Avery 5160, la de siempre; J-5261 = Avery 5161 (2 x 10 de 4 x 1 in), con un
-# recuadro de pila de PILA_MM a la izquierda (.pila: 17 mm + .5 mm de margen).
+# recuadro de pila de PILA_MM a la izquierda (.pila: 24 mm + .5 mm de margen).
 HOJAS = {
     'J-5260': dict(por_hoja=30, clase='', pila=False, ancho_in=2.625, qr_mm=15, texto='J-5260 · 30 por hoja (3×10)'),
     'J-5261': dict(por_hoja=20, clase='h-5261', pila=True, ancho_in=4.0, qr_mm=17, texto='J-5261 · 20 por hoja (2×10)'),
 }
-PILA_MM = 17.5
+PILA_MM = 24.5
 
 
 def hoja_etiquetas(hoja):
@@ -1075,10 +1077,17 @@ def llave_corte(it):
 
 
 def _recuadro_pila(p):
-    """Mesa y número de pila (J-5261), ya armados por la WebApp: {mesa, num}."""
+    """Recuadro de pila (J-5261), ya armado por la WebApp: {mesa, num, ruta}. Arriba
+    la primera estación de la ruta, el número y debajo el resto ("› ENCH. 2 › TAL.").
+    Sin ruta, la mesa (como antes). Espejo de _recuadroPila de la WebApp."""
     num = str(p.get('num', '')) if p else '—'
-    return (f'<div class="pila"><div class="mesa">{_esc(p.get("mesa", "") if p else "")}</div>'
-            f'<div class="num{" n3" if len(num) > 2 else ""}">{_esc(num)}</div></div>')
+    ruta = list(p.get('ruta') or []) if p else []
+    if not ruta:
+        ruta = [p.get('mesa', '') if p else '']
+    resto = ''.join(f'<span>› {_esc(x)}</span>' for x in ruta[1:])
+    return (f'<div class="pila"><div class="mesa">{_esc(ruta[0])}</div>'
+            f'<div class="num{" n3" if len(num) > 2 else ""}">{_esc(num)}</div>'
+            + (f'<div class="resto">{resto}</div>' if resto else '') + '</div>')
 
 
 def _linea(clase, texto, pt, negrita, ancho_pt, dos_lineas=False):
