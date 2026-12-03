@@ -176,6 +176,20 @@ lista de estaciones ya escritas; sin ella, el recuadro muestra la mesa). `HOJAS`
 WebApp; `test_hoja.py` tiene los mismos casos de la llave que
 `tests/etiquetas_hoja.js` de la WebApp.
 
+**Cantos cambiados en la WebApp:** en la Orden de Producción, oficina puede
+agregar o quitar un lado de enchape a una fila del despiece, o solo a las piezas
+de un mueble (las separa en una fila propia, con su pila). La WebApp manda
+`cantos` (`{clave: [izq, der, sup, inf]}`) y la etiqueta vuelve a poner los
+corchetes de sus medidas con ellos (`medidas_con_cantos()`: «[700] × 500» =
+cantos en las dos puntas del largo). La clave de `cantos` y de `pilas` es
+`llave_corte(it)` o, para las piezas separadas de su fila, la clave fina
+`llave§mueble||escena#i` (`claves_etiquetas()`: i cuenta las etiquetas con esa
+llave, mueble y escena que van antes en el CSV); se busca primero la fina.
+`/etiquetas` contesta `cantos_aplicados` (cuántas etiquetas los usaron): si no
+viene, la WebApp sabe que el servicio es viejo y avisa. Espejo de
+`clavesEtiquetas()` y `medidasConCantos()` de la WebApp (`test_cantos.py`,
+`tests/etiquetas_cantos.js`).
+
 ## API (Render Web Service)
 
 - Build command: `pip install -r requirements.txt`
@@ -189,7 +203,7 @@ Todas las llamadas, menos `/salud`, llevan el header `X-API-Key`.
 |---|---|---|
 | `GET /salud` | — | `{"ok": true}` |
 | `POST /procesar` | `pdf_pb` (y `pdf_pb_2`, `pdf_pb_3`… con varios), `csv_etiquetas`, `nombre`, `formato` (opcional) | `resumen`, `reporte`, `hojas: [{archivo, mime, base64}]`, `perforaciones` |
-| `POST /etiquetas` | `pdf_pb` (y `pdf_pb_2`…), `csv_etiquetas`, `nombre`, `enlaces` (JSON `{archivo: url}`), `qr_mm` (opcional; 15 o 17 mm según la hoja), `hoja_etiquetas` (opcional: `J-5260` o `J-5261`), `pilas` (opcional, JSON `{llave: {mesa, num, ruta}}`) | `resumen`, `html`, `hoja_etiquetas` (en la que salieron) |
+| `POST /etiquetas` | `pdf_pb` (y `pdf_pb_2`…), `csv_etiquetas`, `nombre`, `enlaces` (JSON `{archivo: url}`), `qr_mm` (opcional; 15 o 17 mm según la hoja), `hoja_etiquetas` (opcional: `J-5260` o `J-5261`), `pilas` (opcional, JSON `{llave: {mesa, num, ruta}}`), `cantos` (opcional, JSON `{llave: [izq, der, sup, inf]}`) | `resumen`, `html`, `hoja_etiquetas` (en la que salieron), `cantos_aplicados` |
 
 El servicio no guarda nada entre llamadas. Flujo: `/procesar` → quien llama
 sube las hojas y obtiene sus enlaces → `/etiquetas` con esos enlaces.

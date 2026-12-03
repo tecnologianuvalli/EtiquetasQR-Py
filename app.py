@@ -81,11 +81,11 @@ async def _formulario(request: Request):
 
 
 def _procesar(pdfs, csv_bytes: bytes, nombre: str, url_de, qr_mm, formato: str,
-              con_hojas: bool = True, hoja: str = 'J-5260', pilas=None):
+              con_hojas: bool = True, hoja: str = 'J-5260', pilas=None, cantos=None):
     if formato not in MIME:
         raise HTTPException(400, "formato debe ser 'png' o 'pdf'.")
     try:
-        r = qr.procesar(pdfs, qr.decodificar(csv_bytes), nombre, url_de, qr_mm, formato, con_hojas, hoja, pilas)
+        r = qr.procesar(pdfs, qr.decodificar(csv_bytes), nombre, url_de, qr_mm, formato, con_hojas, hoja, pilas, cantos)
     except HTTPException:
         raise
     except Exception as e:                                   # PDF dañado, etc.
@@ -138,7 +138,10 @@ async def etiquetas(request: Request):
     """Paso 2: con los enlaces de Drive ({archivo: url}) devuelve el HTML con QR.
     Una hoja sin enlace en el mapa sale sin QR (etiqueta idéntica a la actual).
     hoja_etiquetas: 'J-5260' (por omisión) o 'J-5261'; pilas: JSON
-    {llave de etiqueta: {mesa, num}} para la J-5261. Contesta en qué hoja salieron."""
+    {llave de etiqueta: {mesa, num}} para la J-5261. Contesta en qué hoja salieron.
+    cantos: JSON {llave de etiqueta: [izq, der, sup, inf]} de las filas que cambiaron
+    de cantos en la WebApp (corchetes de las medidas); contesta cuántas etiquetas los
+    usaron (cantos_aplicados). Las claves pueden ser finas (qr.claves_etiquetas)."""
     pdfs, csv_bytes, campos = await _formulario(request)
     try:
         mapa = json.loads(campos['enlaces'])
@@ -159,7 +162,15 @@ async def etiquetas(request: Request):
     except Exception:
         raise HTTPException(400, 'pilas debe ser un JSON {"llave": {"mesa": "...", "num": "..."}}.')
     pilas = {str(k): _pila(v) for k, v in pilas.items() if isinstance(v, dict)}
+    try:
+        cantos = json.loads(campos['cantos']) if campos.get('cantos') else {}
+        assert isinstance(cantos, dict)
+    except Exception:
+        raise HTTPException(400, 'cantos debe ser un JSON {"llave": ["izq", "der", "sup", "inf"]}.')
+    cantos = {str(k): [str(x if x is not None else '')[:80] for x in (list(v) + [''] * 4)[:4]]
+              for k, v in cantos.items() if isinstance(v, list)}
     formato = campos.get('formato') or qr.FORMATO_HOJAS
     r = await run_in_threadpool(_procesar, pdfs, csv_bytes, campos.get('nombre', ''), mapa.get, qr_mm, formato, False,
-                                hoja, pilas)
-    return {'resumen': r['resumen'], 'html': r['html'], 'hoja_etiquetas': r['hoja']}
+                                hoja, pilas, cantos)
+    return {'resumen': r['resumen'], 'html': r['html'], 'hoja_etiquetas': r['hoja'],
+            'cantos_aplicados': r.get('cantos_aplicados', 0)}

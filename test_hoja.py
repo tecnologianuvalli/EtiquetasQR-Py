@@ -159,9 +159,10 @@ def _llamar_etiquetas(campos):
                         'headers': [(b'content-type', f'multipart/form-data; boundary={frontera}'.encode())]}, recibir)
     vistos = {}
 
-    def procesar_falso(pdfs, csv, nombre, url_de, qr_mm, formato, con_hojas, hoja, pilas):
-        vistos.update(qr_mm=qr_mm, hoja=hoja, pilas=pilas)
-        return dict(resumen=dict(pdfs=[dict(nombre='pb.pdf', hojas_pb=1)], etiquetas=1), html='<html>', hoja=q.hoja_etiquetas(hoja))
+    def procesar_falso(pdfs, csv, nombre, url_de, qr_mm, formato, con_hojas, hoja, pilas, cantos=None):
+        vistos.update(qr_mm=qr_mm, hoja=hoja, pilas=pilas, cantos=cantos)
+        return dict(resumen=dict(pdfs=[dict(nombre='pb.pdf', hojas_pb=1)], etiquetas=1), html='<html>', hoja=q.hoja_etiquetas(hoja),
+                    cantos_aplicados=len(cantos or {}))
     original, api.qr.procesar = api.qr.procesar, procesar_falso
     try:
         return asyncio.run(api.etiquetas(peticion)), vistos
@@ -174,12 +175,12 @@ def test_api_recibe_la_hoja_y_las_pilas():
     r, vistos = _llamar_etiquetas({'enlaces': '{}', 'hoja_etiquetas': 'J-5261',
                                    'pilas': json.dumps({LLAVE_LAT: {'mesa': 'ENCH. 1', 'num': 5}})})
     assert r['hoja_etiquetas'] == 'J-5261', r
-    assert vistos == {'qr_mm': 17, 'hoja': 'J-5261', 'pilas': {LLAVE_LAT: {'mesa': 'ENCH. 1', 'num': '5'}}}, vistos
+    assert vistos == {'qr_mm': 17, 'hoja': 'J-5261', 'pilas': {LLAVE_LAT: {'mesa': 'ENCH. 1', 'num': '5'}}, 'cantos': {}}, vistos
 
 
 def test_api_sin_hoja_como_siempre():
     r, vistos = _llamar_etiquetas({'enlaces': '{}'})
-    assert r['hoja_etiquetas'] == 'J-5260' and vistos == {'qr_mm': 15, 'hoja': 'J-5260', 'pilas': {}}, (r, vistos)
+    assert r['hoja_etiquetas'] == 'J-5260' and vistos == {'qr_mm': 15, 'hoja': 'J-5260', 'pilas': {}, 'cantos': {}}, (r, vistos)
 
 
 def test_api_conserva_la_ruta():

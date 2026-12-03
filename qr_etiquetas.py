@@ -153,6 +153,16 @@ def decodificar(datos):
         return datos.decode('latin-1')
 
 
+def medidas_con_cantos(largo, ancho, cantos):
+    """Medidas de la etiqueta con sus corchetes: «[700] × 500» = cantos en las dos
+    puntas del largo. cantos = [izq del ancho, der del ancho, izq del largo, der del
+    largo] (despiece: izq, der, sup, inf). Port de medidasConCantos() de la WebApp."""
+    c = list(cantos or []) + [''] * 4
+    hay = lambda i: bool(str(c[i] if c[i] is not None else '').strip())      # noqa: E731
+    return (('[' if hay(2) else '') + str(largo) + (']' if hay(3) else '') + ' × ' +
+            ('[' if hay(0) else '') + str(ancho) + (']' if hay(1) else ''))
+
+
 def parsear_etiquetas_opticut(raw_text):
     lineas = re.split(r'\r?\n', raw_text or '')
     primera = next((l for l in lineas if l.strip()), '')
@@ -181,9 +191,7 @@ def parsear_etiquetas_opticut(raw_text):
             pieza = dict(
                 tipo='pieza', proyecto=col(cols, 11), material=col(cols, 3),
                 mueble=col(cols, 10), tipo_pieza=col(cols, 5), largo=largo, ancho=ancho,
-                medidas=('[' if c_izq_largo else '') + largo + (']' if c_der_largo else '') +
-                        ' × ' +
-                        ('[' if c_izq_ancho else '') + ancho + (']' if c_der_ancho else ''),
+                medidas=medidas_con_cantos(largo, ancho, [c_izq_ancho, c_der_ancho, c_izq_largo, c_der_largo]),
                 espesor=col(cols, 4),
                 cantos=[c_izq_ancho, c_der_ancho, c_izq_largo, c_der_largo],
                 panelSKU=actual['panel']['material'] if actual else '')
@@ -1076,6 +1084,37 @@ def llave_corte(it):
                      _num_js(it.get('espesor')), z(it.get('panelSKU'))] + [z(x) for x in c[:4]])
 
 
+def claves_etiquetas(items):
+    """(llave, clave fina) de cada etiqueta, alineado con items ((None, None) en los
+    esquemas). La fina es llave§mueble||escena#i, con i = cuántas etiquetas con esa
+    llave, mueble y escena van antes: la WebApp la usa en `pilas` y `cantos` para las
+    piezas que separó de su fila por mueble (clavesEtiquetas de la WebApp)."""
+    z = lambda v: str(v if v is not None else '').strip()      # noqa: E731
+    vistas, out = defaultdict(int), []
+    for it in items:
+        if it.get('tipo') != 'pieza':
+            out.append((None, None))
+            continue
+        llave = llave_corte(it)
+        fina = f"{llave}§{z(it.get('mueble'))}||{z(it.get('proyecto'))}"
+        out.append((llave, f'{fina}#{vistas[fina]}'))
+        vistas[fina] += 1
+    return out
+
+
+def _por_clave(mapa, clave):
+    """Lo de una etiqueta en un mapa de la WebApp: primero su clave fina, luego su llave."""
+    llave, fina = clave
+    if not mapa or llave is None:
+        return None
+    return mapa[fina] if fina in mapa else mapa.get(llave)
+
+
+def contar_cantos(items, cantos):
+    """Cuántas etiquetas llevan cantos cambiados en la WebApp."""
+    return sum(1 for c in claves_etiquetas(items) if _por_clave(cantos, c) is not None) if cantos else 0
+
+
 def _recuadro_pila(p):
     """Recuadro de pila (J-5261), ya armado por la WebApp: {mesa, num, ruta}. Arriba
     la primera estación de la ruta, el número y debajo el resto ("› ENCH. 2 › TAL.").
@@ -1110,15 +1149,20 @@ def _linea(clase, texto, pt, negrita, ancho_pt, dos_lineas=False):
     return f'<div class="l {clase}"' + (f' style="{estilo}"' if estilo else '') + f'>{_esc(texto)}</div>'
 
 
-def generar_html_etiquetas(nombre_opti, items, enlaces=None, qr_mm=None, hoja='J-5260', pilas=None):
+def generar_html_etiquetas(nombre_opti, items, enlaces=None, qr_mm=None, hoja='J-5260', pilas=None, cantos=None):
     """enlaces: {clave del grupo: url}, con la clave que cruzar() dejó en
     it['_grupo'] (o (mueble, tipo_pieza) si no se cruzó). Sin enlace, la
     etiqueta sale exactamente como la de la WebApp.
     hoja: 'J-5260' (3 x 10, la de siempre) o 'J-5261' (2 x 10, con pila).
-    pilas: {llave_corte(it): {mesa, num}} para la J-5261 (lo arma la WebApp).
+    pilas: {clave: {mesa, num, ruta}} para la J-5261 (lo arma la WebApp).
+    cantos: {clave: [izq, der, sup, inf]} de las filas que cambiaron de cantos en la
+    WebApp: la etiqueta lleva esos corchetes.
+    La clave es llave_corte(it) o la fina de claves_etiquetas().
     qr_mm: tamaño del QR; por omisión, el de la hoja (15 o 17 mm)."""
     enlaces = enlaces or {}
     pilas = pilas or {}
+    cantos = cantos or {}
+    claves = {id(it): c for it, c in zip(items, claves_etiquetas(items))}
     h = HOJAS[hoja_etiquetas(hoja)]
     qr_mm = qr_mm or h['qr_mm']
     por_hoja = h['por_hoja']
@@ -1136,7 +1180,11 @@ def generar_html_etiquetas(nombre_opti, items, enlaces=None, qr_mm=None, hoja='J
     ancho_inv = ancho_txt - 4 * MM_A_PT          # los recuadros llevan 2mm por lado
 
     def pila(it):
-        return _recuadro_pila(pilas.get(llave_corte(it))) if h['pila'] else ''
+        return _recuadro_pila(_por_clave(pilas, claves[id(it)])) if h['pila'] else ''
+
+    def medidas(it):
+        c = _por_clave(cantos, claves[id(it)])
+        return it['medidas'] if c is None else medidas_con_cantos(it['largo'], it['ancho'], c)
 
     def etiqueta(it):
         nonlocal n_qr
@@ -1157,7 +1205,7 @@ def generar_html_etiquetas(nombre_opti, items, enlaces=None, qr_mm=None, hoja='J
                      f'<div class="l mat">{_esc(it["material"])}</div>'
                      f'<div class="l mueble">{_esc(it["mueble"])}</div>'
                      f'<div class="l inv">{_esc(tipo_pieza_etiqueta(it["tipo_pieza"]))}</div>'
-                     f'<div class="l medidas">{_esc(it["medidas"])}</div>')
+                     f'<div class="l medidas">{_esc(medidas(it))}</div>')
             if not h['pila']:
                 return '<div class="et et-pieza">' + texto + '</div>'
             return '<div class="et et-pieza et-pila">' + pila(it) + '<div class="txt">' + texto + '</div></div>'
@@ -1168,7 +1216,7 @@ def generar_html_etiquetas(nombre_opti, items, enlaces=None, qr_mm=None, hoja='J
                 _linea('mat', it['material'], 6.5, False, ancho_txt) +
                 _linea('mueble', it['mueble'], 8.5, True, ancho_txt, dos_lineas=True) +
                 _linea('inv', tipo_pieza_etiqueta(it['tipo_pieza']), 8.5, True, ancho_inv, dos_lineas=True) +
-                _linea('medidas', it['medidas'], 7.5, False, ancho_txt) +
+                _linea('medidas', medidas(it), 7.5, False, ancho_txt) +
                 f'</div><div class="qr">{_svg_qr(url)}</div></div>')
 
     hojas = ''
@@ -1200,10 +1248,10 @@ def generar_html_etiquetas(nombre_opti, items, enlaces=None, qr_mm=None, hoja='J
 # 5) Punto de entrada único (lo que llamará la API)
 # ============================================================================
 def procesar(pdf_pb, csv_texto, nombre_opti, url_de=None, qr_mm=None, formato=None, con_hojas=True,
-             hoja='J-5260', pilas=None):
+             hoja='J-5260', pilas=None, cantos=None):
     """pdf_pb: ruta o bytes, o lista de ellos / de (nombre, bytes) para varios PDF.
     url_de: función archivo ('<codigo>.<ext>') -> url (o None para no generar
-    etiquetas). hoja y pilas: ver generar_html_etiquetas().
+    etiquetas). hoja, pilas y cantos: ver generar_html_etiquetas().
     Devuelve dict con grupos, hojas, reporte, perforaciones, html, hoja, resumen.
     resumen.pdfs dice cuántas etiquetas cubrió cada PDF: uno con 0 seguramente
     no corresponde a este corte."""
@@ -1226,8 +1274,9 @@ def procesar(pdf_pb, csv_texto, nombre_opti, url_de=None, qr_mm=None, formato=No
     return dict(
         grupos=grupos, hojas=hojas, reporte=reporte_filas(grupos, piezas_pb, formato),
         perforaciones=resumen_perforaciones(parse['items'], grupos, piezas_pb),
-        html=generar_html_etiquetas(nombre_opti, parse['items'], enlaces, qr_mm, hoja, pilas) if url_de else None,
+        html=generar_html_etiquetas(nombre_opti, parse['items'], enlaces, qr_mm, hoja, pilas, cantos) if url_de else None,
         hoja=hoja_etiquetas(hoja),
+        cantos_aplicados=contar_cantos(parse['items'], cantos),
         resumen=dict(
             hojas_pb=len(piezas_pb), archivos=sum(1 for g in grupos.values() if g['paginas']),
             peso_kb=round(sum(map(len, hojas.values())) / 1024), etiquetas=total, paneles=parse['paneles'],
